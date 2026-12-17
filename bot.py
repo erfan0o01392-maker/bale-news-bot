@@ -1,55 +1,63 @@
 import os
-import time
-import sqlite3
+import json
 import requests
 import feedparser
 
 TOKEN = os.environ["BALE_TOKEN"]
 CHAT_ID = os.environ["BALE_CHAT_ID"]
+
 RSS_URL = "https://www.khabarfoori.com/rss"
-
 API = f"https://tapi.bale.ai/bot{TOKEN}"
-db = sqlite3.connect("news.db", check_same_thread=False)
 
-db.execute("CREATE TABLE IF NOT EXISTS sent (link TEXT PRIMARY KEY)")
-db.commit()
+STATE_FILE = "sent.json"
 
-while True:
-    try:
-        feed = feedparser.parse(RSS_URL)
+if os.path.exists(STATE_FILE):
+    with open(STATE_FILE, "r", encoding="utf-8") as f:
+        sent = set(json.load(f))
+else:
+    sent = set()
 
-        for item in reversed(feed.entries):
-            link = item.get("link", "")
-            title = item.get("title", "")
+response = requests.get(RSS_URL, timeout=20)
+response.raise_for_status()
 
-            if not link or not title:
-                continue
+feed = feedparser.parse(response.content)
 
-            exists = db.execute(
-                "SELECT 1 FROM sent WHERE link=?", (link,)
-            ).fetchone()
+if not feed.entries:
+    raise Exception("خبر جدید یا فید معتبر پیدا نشد.")
 
-            if not exists:
-                response = requests.post(
-                    API + "/sendMessage",
-                    json={
-                        "chat_id": CHAT_ID,
-                        "text": f"📰 {title}\n\n🔗 {link}"
-                    },
-                    timeout=20
-                )
+# اجرای اول: خبرهای فعلی فقط ثبت می‌شوند
+if not os.path.exists(STATE_FILE):
+    for item in feed.entries:
+        link = item.get("link")
+        if link:
+            sent.add(link)
 
-                response.raise_for_status()
+else:
+    for item in reversed(feed.entries):
+        link = item.get("link", "")
+        title = item.get("title", "")
 
-                if response.json().get("ok"):
-                    db.execute(
-                        "INSERT INTO sent VALUES (?)", (link,)
-                    )
-                    db.commit()
+        if not link or not title or link in sent:
+            continue
 
-        print("بررسی خبرها انجام شد.")
+        result = requests.post(
+            API + "/sendMessage",
+            json={
+                "chat_id": CHAT_ID,
+                "text": f"📰 {title}\n\n🔗 {link}"
+            },
+            timeout=20
+        )
 
-    except Exception as error:
-        print("خطا:", error)
+        result.raise_for_status()
 
-    time.sleep(30)
+        if result.json().get("ok"):
+            sent.add(link)
+
+        else:
+            raise Exception("ارسال پیام به بله ناموفق بود.")
+
+with open(STATE_FILE, "w", encoding="utf-8") as f:
+    json.dump(list(sent), f, ensure_ascii=False)
+
+print("بررسی خبرها انجام شد.")
